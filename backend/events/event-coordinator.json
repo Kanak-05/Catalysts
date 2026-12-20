@@ -1,0 +1,15 @@
+{
+  "httpMethod": "POST",
+  "resource": "/users/profile",
+  "path": "/users/profile",
+  "body": "{\"role\":\"COORDINATOR\",\"fullName\":\"Test Coordinator\"}",
+  "requestContext": {
+    "authorizer": {
+      "claims": {
+        "sub": "test-coordinator-001",
+        "email": "coordinator@example.com",
+        "email_verified": "true"
+      }
+    }
+  }
+}

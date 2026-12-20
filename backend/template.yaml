@@ -1,0 +1,172 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Description: >
+  Festive Food Rescue - AWS Backend Foundation
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 10
+    MemorySize: 128
+    Architectures:
+      - x86_64
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+
+  Api:
+    TracingEnabled: true
+    Cors:
+      AllowMethods: "'GET,POST,OPTIONS'"
+      AllowHeaders: "'Content-Type,Authorization'"
+      AllowOrigin: "'*'"
+
+Resources:
+
+  # --------------------------------------------------
+  # 1. AMAZON COGNITO USER POOL
+  # --------------------------------------------------
+
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: FestiveFoodRescueUsers
+      UsernameAttributes:
+        - email
+      AutoVerifiedAttributes:
+        - email
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireUppercase: true
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          TemporaryPasswordValidityDays: 3
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+
+  # --------------------------------------------------
+  # 2. COGNITO APPLICATION CLIENT
+  # --------------------------------------------------
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: FestiveFoodRescueWeb
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        AccessToken: minutes
+        IdToken: minutes
+        RefreshToken: days
+      ReadAttributes:
+        - email
+        - email_verified
+      WriteAttributes:
+        - email
+
+  # --------------------------------------------------
+  # 3. DYNAMODB USERS TABLE
+  # --------------------------------------------------
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: FestiveFoodRescue-Users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: false
+
+  # --------------------------------------------------
+  # 4. API GATEWAY COGNITO AUTHORIZER
+  # --------------------------------------------------
+
+  UserApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: FestiveFoodRescue-API
+      StageName: Prod
+      Auth:
+        Authorizers:
+          UserPoolAuthorizer:
+            UserPoolArn: !GetAtt UserPool.Arn
+            Identity:
+              Header: Authorization
+
+  # --------------------------------------------------
+  # 5. USER PROFILE LAMBDA
+  # --------------------------------------------------
+
+  UserProfileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: hello-world/
+      Handler: app.lambdaHandler
+      Environment:
+        Variables:
+          USERS_TABLE: !Ref UsersTable
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+      Events:
+
+        GetMyProfile:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /users/me
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+
+        CreateMyProfile:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /users/profile
+            Method: POST
+            Auth:
+              Authorizer: UserPoolAuthorizer
+
+Outputs:
+
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref UserPool
+
+  UserPoolClientId:
+    Description: Cognito Web Application Client ID
+    Value: !Ref UserPoolClient
+
+  UsersTableName:
+    Description: DynamoDB Users Table
+    Value: !Ref UsersTable
+
+  ApiUrl:
+    Description: API Gateway endpoint
+    Value: !Sub "https://${UserApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/Prod/"
