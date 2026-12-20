@@ -1,4 +1,3 @@
-
 import {
   DynamoDBDocumentClient,
   GetCommand,
@@ -22,13 +21,18 @@ const ROLE_STATUS_INDEX = "RoleStatusIndex";
 const allowedRoles = ["DONOR", "NGO", "VOLUNTEER"];
 const allRoles = [...allowedRoles, "COORDINATOR"];
 
+
 const response = (statusCode, data) => ({
   statusCode,
   headers: {
-    "Content-Type": "application/json"
+    "Content-Type": "application/json",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization",
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS"
   },
   body: JSON.stringify(data)
 });
+
 
 const errorResponse = (statusCode, code, message) =>
   response(statusCode, {
@@ -172,6 +176,46 @@ export const createHandler = (database, tableName) => {
           );
         }
 
+        const optionalFields = [
+          "businessName",
+          "registrationNumber",
+          "address",
+          "serviceArea",
+          "peopleServed",
+          "availability",
+          "vehicleAvailable"
+        ];
+
+        const additionalProfileFields = {};
+
+        for (const field of optionalFields) {
+          const fieldValue = body[field];
+
+          if (fieldValue !== undefined && fieldValue !== null) {
+            if (typeof fieldValue !== "string") {
+              return errorResponse(
+                400,
+                "INVALID_PROFILE_FIELD",
+                `${field} must be a string.`
+              );
+            }
+
+            const value = fieldValue.trim();
+
+            if (value.length > 500) {
+              return errorResponse(
+                400,
+                "INVALID_PROFILE_FIELD",
+                `${field} must be at most 500 characters.`
+              );
+            }
+
+            if (value) {
+              additionalProfileFields[field] = value;
+            }
+          }
+        }
+
         const now = new Date().toISOString();
 
         const status =
@@ -185,6 +229,7 @@ export const createHandler = (database, tableName) => {
           status,
           roleStatus: `${role}#${status}`,
           ...(phone ? { phone } : {}),
+          ...additionalProfileFields,
           createdAt: now
         };
 

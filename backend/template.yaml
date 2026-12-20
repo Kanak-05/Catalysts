@@ -168,6 +168,11 @@ Resources:
             Method: POST
             Auth:
               Authorizer: UserPoolAuthorizer
+  UserProfileFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${UserProfileFunction}"
+      RetentionInDays: 14
 
 Outputs:
 
