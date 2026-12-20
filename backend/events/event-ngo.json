@@ -1,0 +1,15 @@
+{
+  "httpMethod": "POST",
+  "resource": "/users/profile",
+  "path": "/users/profile",
+  "body": "{\"role\":\"NGO\",\"fullName\":\"Test NGO\"}",
+  "requestContext": {
+    "authorizer": {
+      "claims": {
+        "sub": "test-ngo-001",
+        "email": "ngo@example.com",
+        "email_verified": "true"
+      }
+    }
+  }
+}

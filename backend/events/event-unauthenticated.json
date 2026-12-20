@@ -1,0 +1,7 @@
+{
+  "httpMethod": "POST",
+  "resource": "/users/profile",
+  "path": "/users/profile",
+  "body": "{\"role\":\"DONOR\",\"fullName\":\"Test Donor\",\"phone\":\"9876543210\"}",
+  "requestContext": {}
+}
