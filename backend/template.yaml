@@ -19,7 +19,7 @@ Globals:
   Api:
     TracingEnabled: true
     Cors:
-      AllowMethods: "'GET,POST,OPTIONS'"
+      AllowMethods: "'GET,POST,PATCH,DELETE,OPTIONS'"
       AllowHeaders: "'Content-Type,Authorization'"
       AllowOrigin: "'*'"
 
@@ -27,6 +27,8 @@ Resources:
 
   UserPool:
     Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       UserPoolName: FestiveFoodRescueUsers
       UsernameAttributes:
@@ -76,6 +78,8 @@ Resources:
 
   UsersTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       TableName: FestiveFoodRescue-Users
       BillingMode: PAY_PER_REQUEST
@@ -97,7 +101,127 @@ Resources:
       SSESpecification:
         SSEEnabled: true
       PointInTimeRecoverySpecification:
-        PointInTimeRecoveryEnabled: false
+        PointInTimeRecoveryEnabled: true
+
+  DonationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: FestiveFoodRescue-Donations
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: donationId, AttributeType: S }
+        - { AttributeName: donorId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: donationId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: DonorIndex
+          KeySchema:
+            - { AttributeName: donorId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  RequestsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: FestiveFoodRescue-NGORequests
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: requestId, AttributeType: S }
+        - { AttributeName: ngoId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: requestId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: NgoIndex
+          KeySchema:
+            - { AttributeName: ngoId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  AssignmentsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: FestiveFoodRescue-Assignments
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: assignmentId, AttributeType: S }
+        - { AttributeName: volunteerId, AttributeType: S }
+        - { AttributeName: requestId, AttributeType: S }
+        - { AttributeName: ngoId, AttributeType: S }
+        - { AttributeName: donorId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: assignmentId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: VolunteerIndex
+          KeySchema:
+            - { AttributeName: volunteerId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+        - IndexName: RequestIndex
+          KeySchema:
+            - { AttributeName: requestId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+        - IndexName: NgoIndex
+          KeySchema:
+            - { AttributeName: ngoId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+        - IndexName: DonorIndex
+          KeySchema:
+            - { AttributeName: donorId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  TrackingEventsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: FestiveFoodRescue-TrackingEvents
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: eventId, AttributeType: S }
+        - { AttributeName: assignmentId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: eventId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: AssignmentIndex
+          KeySchema:
+            - { AttributeName: assignmentId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: FestiveFoodRescue-Notifications
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: notificationId, AttributeType: S }
+        - { AttributeName: recipientId, AttributeType: S }
+      KeySchema:
+        - { AttributeName: notificationId, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: RecipientIndex
+          KeySchema:
+            - { AttributeName: recipientId, KeyType: HASH }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true }
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
 
   UserApi:
     Type: AWS::Serverless::Api
@@ -119,9 +243,24 @@ Resources:
       Environment:
         Variables:
           USERS_TABLE: !Ref UsersTable
+          DONATIONS_TABLE: !Ref DonationsTable
+          REQUESTS_TABLE: !Ref RequestsTable
+          ASSIGNMENTS_TABLE: !Ref AssignmentsTable
+          TRACKING_EVENTS_TABLE: !Ref TrackingEventsTable
+          NOTIFICATIONS_TABLE: !Ref NotificationsTable
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DonationsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RequestsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AssignmentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref TrackingEventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref NotificationsTable
       Events:
 
         GetMyProfile:
@@ -150,6 +289,14 @@ Resources:
             Method: GET
             Auth:
               Authorizer: UserPoolAuthorizer
+        GetApprovedVolunteers:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /coordinator/volunteers
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
 
         ApproveUser:
           Type: Api
@@ -165,6 +312,126 @@ Resources:
           Properties:
             RestApiId: !Ref UserApi
             Path: /coordinator/users/{userId}/reject
+            Method: POST
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        DonationsListCreate:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /donations
+            Method: ANY
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        DonationsMine:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /donations/mine
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        DonationItem:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: '/donations/{donationId}'
+            Method: ANY
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        NgoRequests:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /ngo-requests
+            Method: ANY
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        NgoRequestsMine:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /ngo-requests/mine
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        NgoRequestDecision:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: '/ngo-requests/{requestId}/decision'
+            Method: ANY
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        Assignments:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /assignments
+            Method: POST
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        AssignmentsMine:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /assignments/mine
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        NgoAssignments:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /assignments/ngo
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        DonorAssignments:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /assignments/donor
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        AssignmentStatus:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: '/assignments/{assignmentId}/status'
+            Method: ANY
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        Tracking:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /tracking
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        Notifications:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /notifications
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        NotificationRead:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: '/notifications/{notificationId}/read'
+            Method: ANY
+            Auth:
+              Authorizer: UserPoolAuthorizer
+        NotificationsReadAll:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /notifications/read-all
             Method: POST
             Auth:
               Authorizer: UserPoolAuthorizer

@@ -163,7 +163,7 @@ describe("Festive Food Rescue - User Profile API", function () {
   });
 
   // 2. NGO registration
-  it("creates an NGO profile with pending approval", async () => {
+  it("creates an automatically approved NGO profile", async () => {
     const result = await handler(
       makeEvent("POST", "/users/profile", {
         role: "NGO",
@@ -174,12 +174,12 @@ describe("Festive Food Rescue - User Profile API", function () {
     const body = JSON.parse(result.body);
 
     expect(result.statusCode).to.equal(201);
-    expect(body.data.status).to.equal("PENDING");
-    expect(body.data.roleStatus).to.equal("NGO#PENDING");
+    expect(body.data.status).to.equal("APPROVED");
+    expect(body.data.roleStatus).to.equal("NGO#APPROVED");
   });
 
   // 3. Volunteer registration
-  it("creates a volunteer profile with pending approval", async () => {
+  it("creates an automatically approved volunteer profile", async () => {
     const result = await handler(
       makeEvent("POST", "/users/profile", {
         role: "VOLUNTEER",
@@ -190,8 +190,8 @@ describe("Festive Food Rescue - User Profile API", function () {
     const body = JSON.parse(result.body);
 
     expect(result.statusCode).to.equal(201);
-    expect(body.data.status).to.equal("PENDING");
-    expect(body.data.roleStatus).to.equal("VOLUNTEER#PENDING");
+    expect(body.data.status).to.equal("APPROVED");
+    expect(body.data.roleStatus).to.equal("VOLUNTEER#APPROVED");
   });
 
   // 4. Coordinator public registration

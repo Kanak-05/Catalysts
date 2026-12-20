@@ -1,8 +1,11 @@
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
   QueryCommand,
+  ScanCommand,
+  TransactWriteCommand,
   UpdateCommand
 } from "@aws-sdk/lib-dynamodb";
 
@@ -11,6 +14,7 @@ import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
   authorizeCoordinator
 } from "./shared/authorization.mjs";
+import { createDomainHandler } from "./domain.mjs";
 
 const client = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(client);
@@ -40,7 +44,7 @@ const errorResponse = (statusCode, code, message) =>
     error: { code, message }
   });
 
-export const createHandler = (database, tableName) => {
+export const createHandler = (database, tableName, domainTables = {}) => {
   return async (event) => {
     let operation = "GENERAL";
 
@@ -218,8 +222,7 @@ export const createHandler = (database, tableName) => {
 
         const now = new Date().toISOString();
 
-        const status =
-          role === "DONOR" ? "APPROVED" : "PENDING";
+        const status = "APPROVED";
 
         const profile = {
           userId,
@@ -254,6 +257,7 @@ export const createHandler = (database, tableName) => {
 
       const coordinatorRoutes = [
         "/coordinator/pending-users",
+        "/coordinator/volunteers",
         "/coordinator/users/{userId}/approve",
         "/coordinator/users/{userId}/reject"
       ];
@@ -320,6 +324,27 @@ export const createHandler = (database, tableName) => {
             success: true,
             count: pendingUsers.length,
             data: pendingUsers
+          });
+        }
+
+        if (
+          method === "GET" &&
+          path === "/coordinator/volunteers"
+        ) {
+          const result = await database.send(
+            new QueryCommand({
+              TableName: tableName,
+              IndexName: ROLE_STATUS_INDEX,
+              KeyConditionExpression: "roleStatus = :roleStatus",
+              ExpressionAttributeValues: {
+                ":roleStatus": "VOLUNTEER#APPROVED"
+              }
+            })
+          );
+          return response(200, {
+            success: true,
+            count: (result.Items || []).length,
+            data: result.Items || []
           });
         }
 
@@ -510,6 +535,11 @@ if (
         );
       }
 
+      if (Object.keys(domainTables).length > 0) {
+        const domainHandler = createDomainHandler(database, tableName, domainTables);
+        return domainHandler(event);
+      }
+
       return errorResponse(
         404,
         "NOT_FOUND",
@@ -556,12 +586,120 @@ if (
 // --------------------------------------------------
 
 const localUsers = new Map();
+const localDomain = {
+  donations: new Map(),
+  requests: new Map(),
+  assignments: new Map(),
+  events: new Map(),
+  notifications: new Map()
+};
 
 const localDatabase = {
   send: async (command) => {
     const input = command.input;
 
+    if (command instanceof TransactWriteCommand) {
+      const maps = new Map([
+        [process.env.DONATIONS_TABLE || "LocalDonations", localDomain.donations],
+        [process.env.REQUESTS_TABLE || "LocalRequests", localDomain.requests],
+        [process.env.ASSIGNMENTS_TABLE || "LocalAssignments", localDomain.assignments],
+        [process.env.TRACKING_EVENTS_TABLE || "LocalTrackingEvents", localDomain.events],
+        [process.env.NOTIFICATIONS_TABLE || "LocalNotifications", localDomain.notifications],
+        [TABLE_NAME || "LocalUsers", localUsers]
+      ]);
+      const getKey = (item) => item.userId !== undefined ? item.userId
+        : item.notificationId !== undefined ? item.notificationId
+        : item.eventId !== undefined ? item.eventId
+        : item.assignmentId !== undefined ? item.assignmentId
+        : item.requestId !== undefined ? item.requestId
+        : item.donationId;
+      const items = input.TransactItems.map((action) => {
+        const operation = action.Put || action.Update || action.ConditionCheck;
+        const map = maps.get(operation.TableName);
+        const key = action.Put ? getKey(operation.Item) : getKey(operation.Key);
+        return { action, operation, map, key, current: map?.get(key) };
+      });
+      const fail = () => {
+        const error = new Error("Transaction condition failed");
+        error.name = "TransactionCanceledException";
+        throw error;
+      };
+
+      for (const { action, operation, current } of items) {
+        const condition = operation.ConditionExpression || "";
+        const values = operation.ExpressionAttributeValues || {};
+        if (action.ConditionCheck) {
+          if (!current || (condition.includes("#status") &&
+            current.status !== values[":approved"])) fail();
+        }
+        if (action.Put && condition.includes("attribute_not_exists") && current) fail();
+        if (action.Update) {
+          if (!current) fail();
+          if (condition.includes("#status = :available") &&
+            current.status !== values[":available"]) fail();
+          if (condition.includes("#status = :pending") &&
+            current.status !== values[":pending"]) fail();
+          if (condition.includes("#status = :previous") &&
+            current.status !== values[":previous"]) fail();
+          if (condition.includes("remainingQuantity >= :quantity") &&
+            current.remainingQuantity < values[":quantity"]) fail();
+          if (condition.includes("expiryAt > :now") &&
+            new Date(current.expiryAt).getTime() <= new Date(values[":now"]).getTime()) fail();
+          if (condition.includes("attribute_not_exists(activeAssignmentId)") &&
+            current.activeAssignmentId) fail();
+          if (condition.includes("activeAssignmentId = :assignmentId") &&
+            current.activeAssignmentId !== values[":assignmentId"]) fail();
+        }
+      }
+
+      const writes = [];
+      for (const { action, operation, map, key, current } of items) {
+        if (action.Put) writes.push({ map, key, value: operation.Item });
+        if (action.Update) {
+          const value = { ...current };
+          const values = operation.ExpressionAttributeValues || {};
+          const names = operation.ExpressionAttributeNames || {};
+          const expression = operation.UpdateExpression;
+          if (expression.includes("remainingQuantity = remainingQuantity -")) {
+            value.remainingQuantity -= values[":quantity"];
+          } else if (expression.includes("remainingQuantity = remainingQuantity +")) {
+            value.remainingQuantity += values[":quantity"];
+          }
+          if (expression.includes("#status")) value[names["#status"]] = values[":status"];
+          if (expression.includes("#read")) value[names["#read"]] = values[":read"];
+          if (expression.includes("activeAssignmentId =")) value.activeAssignmentId = values[":assignmentId"];
+          if (expression.includes("REMOVE activeAssignmentId")) delete value.activeAssignmentId;
+          if (values[":now"]) value.updatedAt = values[":now"];
+          if (values[":coordinator"]) value.decidedBy = values[":coordinator"];
+          if (values[":now"] && expression.includes("decidedAt")) value.decidedAt = values[":now"];
+          writes.push({ map, key, value });
+        }
+      }
+      for (const write of writes) write.map.set(write.key, write.value);
+      return {};
+    }
+
     if (command instanceof GetCommand) {
+      const tableName = input.TableName;
+      if (tableName && tableName !== "TestUsersTable") {
+        const domainTableMaps = {
+          [process.env.DONATIONS_TABLE]: localDomain.donations,
+          [process.env.REQUESTS_TABLE]: localDomain.requests,
+          [process.env.ASSIGNMENTS_TABLE]: localDomain.assignments,
+          [process.env.TRACKING_EVENTS_TABLE]: localDomain.events,
+          [process.env.NOTIFICATIONS_TABLE]: localDomain.notifications
+        };
+
+        const map = domainTableMaps[tableName];
+        if (map) {
+          const keyName = input.Key.donationId !== undefined ? "donationId"
+            : input.Key.requestId !== undefined ? "requestId"
+            : input.Key.assignmentId !== undefined ? "assignmentId"
+            : input.Key.eventId !== undefined ? "eventId"
+            : "notificationId";
+          return { Item: map.get(input.Key[keyName]) };
+        }
+      }
       return {
         Item: localUsers.get(input.Key.userId)
       };
@@ -569,6 +707,26 @@ const localDatabase = {
 
     if (command instanceof PutCommand) {
       const item = input.Item;
+      const tableName = input.TableName;
+      if (tableName && tableName !== "TestUsersTable") {
+        const domainTableMaps = {
+          [process.env.DONATIONS_TABLE]: localDomain.donations,
+          [process.env.REQUESTS_TABLE]: localDomain.requests,
+          [process.env.ASSIGNMENTS_TABLE]: localDomain.assignments,
+          [process.env.TRACKING_EVENTS_TABLE]: localDomain.events,
+          [process.env.NOTIFICATIONS_TABLE]: localDomain.notifications
+        };
+        const map = domainTableMaps[tableName];
+        if (map) {
+          const keyName = item.donationId !== undefined ? "donationId"
+            : item.requestId !== undefined ? "requestId"
+            : item.assignmentId !== undefined ? "assignmentId"
+            : item.eventId !== undefined ? "eventId"
+            : "notificationId";
+          map.set(item[keyName], item);
+          return {};
+        }
+      }
 
       if (localUsers.has(item.userId)) {
         const error = new Error("Profile already exists");
@@ -581,6 +739,21 @@ const localDatabase = {
     }
 
     if (command instanceof QueryCommand) {
+      const tableName = input.TableName;
+      const domainTableMaps = {
+        [process.env.DONATIONS_TABLE]: localDomain.donations,
+        [process.env.REQUESTS_TABLE]: localDomain.requests,
+        [process.env.ASSIGNMENTS_TABLE]: localDomain.assignments,
+        [process.env.TRACKING_EVENTS_TABLE]: localDomain.events,
+        [process.env.NOTIFICATIONS_TABLE]: localDomain.notifications
+      };
+      const map = domainTableMaps[tableName];
+      if (map) {
+        const expressionName = Object.values(input.ExpressionAttributeNames || {})[0];
+        const value = Object.values(input.ExpressionAttributeValues || {})[0];
+        const Items = [...map.values()].filter((item) => item[expressionName] === value);
+        return { Items };
+      }
       const requestedRoleStatus =
         input.ExpressionAttributeValues[":roleStatus"];
 
@@ -591,7 +764,83 @@ const localDatabase = {
       return { Items };
     }
 
+    if (command instanceof ScanCommand) {
+      const tableName = input.TableName;
+      const domainTableMaps = {
+        [process.env.DONATIONS_TABLE]: localDomain.donations,
+        [process.env.REQUESTS_TABLE]: localDomain.requests,
+        [process.env.ASSIGNMENTS_TABLE]: localDomain.assignments,
+        [process.env.TRACKING_EVENTS_TABLE]: localDomain.events,
+        [process.env.NOTIFICATIONS_TABLE]: localDomain.notifications
+      };
+      const map = domainTableMaps[tableName];
+      if (map) return { Items: [...map.values()] };
+    }
+
     if (command instanceof UpdateCommand) {
+      const tableName = input.TableName;
+      const domainTableMaps = {
+        [process.env.DONATIONS_TABLE]: localDomain.donations,
+        [process.env.REQUESTS_TABLE]: localDomain.requests,
+        [process.env.ASSIGNMENTS_TABLE]: localDomain.assignments,
+        [process.env.TRACKING_EVENTS_TABLE]: localDomain.events,
+        [process.env.NOTIFICATIONS_TABLE]: localDomain.notifications
+      };
+      const map = domainTableMaps[tableName];
+      if (map) {
+        const keyName = input.Key.donationId !== undefined ? "donationId"
+          : input.Key.requestId !== undefined ? "requestId"
+          : input.Key.assignmentId !== undefined ? "assignmentId"
+          : input.Key.eventId !== undefined ? "eventId"
+          : "notificationId";
+        const key = input.Key[keyName];
+        const existing = map.get(key);
+        if (!existing) {
+          const error = new Error("Item does not exist");
+          error.name = "ConditionalCheckFailedException";
+          throw error;
+        }
+        const values = input.ExpressionAttributeValues || {};
+        const updated = { ...existing };
+        const condition = input.ConditionExpression || "";
+        const failCondition = () => {
+          const error = new Error("Update condition failed");
+          error.name = "ConditionalCheckFailedException";
+          throw error;
+        };
+        if (condition.includes("#status = :available") && existing.status !== values[":available"]) failCondition();
+        if (condition.includes("remainingQuantity = quantity") && existing.remainingQuantity !== existing.quantity) failCondition();
+        if (condition.includes("#quantity = :expectedQuantity") && existing.quantity !== values[":expectedQuantity"]) failCondition();
+        if (condition.includes("#remaining = :expectedRemaining") && existing.remainingQuantity !== values[":expectedRemaining"]) failCondition();
+        if (input.UpdateExpression.includes("remainingQuantity = remainingQuantity -")) {
+          if ((existing.remainingQuantity || 0) < values[":quantity"]) {
+            const error = new Error("Quantity unavailable");
+            error.name = "ConditionalCheckFailedException";
+            throw error;
+          }
+          updated.remainingQuantity = existing.remainingQuantity - values[":quantity"];
+        }
+        for (const [placeholder, value] of Object.entries(values)) {
+          if (placeholder === ":cancelled") updated.status = value;
+          if (placeholder === ":status") updated.status = value;
+          if (placeholder === ":read") updated.read = value;
+          if (placeholder === ":now") updated.updatedAt = value;
+          if (placeholder === ":preparedAt") updated.preparedAt = value;
+          if (placeholder === ":expiryAt") updated.expiryAt = value;
+          if (placeholder === ":safetyNotes") updated.safetyNotes = value;
+          if (placeholder === ":category") updated.category = value;
+        }
+        if (input.UpdateExpression.includes("decidedAt")) updated.decidedAt = values[":now"];
+        if (input.UpdateExpression.includes("decidedBy")) updated.decidedBy = values[":coordinator"];
+        if (input.UpdateExpression.includes("#name")) updated.name = values[":name"];
+        if (input.UpdateExpression.includes("#location")) updated.location = values[":location"];
+        if (input.UpdateExpression.includes("#quantity")) {
+          updated.quantity = values[":quantity"];
+          updated.remainingQuantity = values[":remaining"];
+        }
+        map.set(key, updated);
+        return { Attributes: updated };
+      }
       const existing = localUsers.get(input.Key.userId);
 
       if (
@@ -653,5 +902,18 @@ const database = isLocal ? localDatabase : docClient;
 
 export const lambdaHandler = createHandler(
   database,
-  TABLE_NAME
+  TABLE_NAME,
+  isLocal ? {
+    donations: process.env.DONATIONS_TABLE || "LocalDonations",
+    requests: process.env.REQUESTS_TABLE || "LocalRequests",
+    assignments: process.env.ASSIGNMENTS_TABLE || "LocalAssignments",
+    events: process.env.TRACKING_EVENTS_TABLE || "LocalTrackingEvents",
+    notifications: process.env.NOTIFICATIONS_TABLE || "LocalNotifications"
+  } : {
+    donations: process.env.DONATIONS_TABLE,
+    requests: process.env.REQUESTS_TABLE,
+    assignments: process.env.ASSIGNMENTS_TABLE,
+    events: process.env.TRACKING_EVENTS_TABLE,
+    notifications: process.env.NOTIFICATIONS_TABLE
+  }
 );
