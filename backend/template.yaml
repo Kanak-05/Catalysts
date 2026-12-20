@@ -25,10 +25,6 @@ Globals:
 
 Resources:
 
-  # --------------------------------------------------
-  # 1. AMAZON COGNITO USER POOL
-  # --------------------------------------------------
-
   UserPool:
     Type: AWS::Cognito::UserPool
     Properties:
@@ -52,10 +48,6 @@ Resources:
           AttributeDataType: String
           Required: true
           Mutable: true
-
-  # --------------------------------------------------
-  # 2. COGNITO APPLICATION CLIENT
-  # --------------------------------------------------
 
   UserPoolClient:
     Type: AWS::Cognito::UserPoolClient
@@ -82,10 +74,6 @@ Resources:
       WriteAttributes:
         - email
 
-  # --------------------------------------------------
-  # 3. DYNAMODB USERS TABLE
-  # --------------------------------------------------
-
   UsersTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -94,17 +82,22 @@ Resources:
       AttributeDefinitions:
         - AttributeName: userId
           AttributeType: S
+        - AttributeName: roleStatus
+          AttributeType: S
       KeySchema:
         - AttributeName: userId
           KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: RoleStatusIndex
+          KeySchema:
+            - AttributeName: roleStatus
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
       SSESpecification:
         SSEEnabled: true
       PointInTimeRecoverySpecification:
         PointInTimeRecoveryEnabled: false
-
-  # --------------------------------------------------
-  # 4. API GATEWAY COGNITO AUTHORIZER
-  # --------------------------------------------------
 
   UserApi:
     Type: AWS::Serverless::Api
@@ -117,10 +110,6 @@ Resources:
             UserPoolArn: !GetAtt UserPool.Arn
             Identity:
               Header: Authorization
-
-  # --------------------------------------------------
-  # 5. USER PROFILE LAMBDA
-  # --------------------------------------------------
 
   UserProfileFunction:
     Type: AWS::Serverless::Function
@@ -149,6 +138,33 @@ Resources:
           Properties:
             RestApiId: !Ref UserApi
             Path: /users/profile
+            Method: POST
+            Auth:
+              Authorizer: UserPoolAuthorizer
+
+        GetPendingUsers:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /coordinator/pending-users
+            Method: GET
+            Auth:
+              Authorizer: UserPoolAuthorizer
+
+        ApproveUser:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /coordinator/users/{userId}/approve
+            Method: POST
+            Auth:
+              Authorizer: UserPoolAuthorizer
+
+        RejectUser:
+          Type: Api
+          Properties:
+            RestApiId: !Ref UserApi
+            Path: /coordinator/users/{userId}/reject
             Method: POST
             Auth:
               Authorizer: UserPoolAuthorizer
